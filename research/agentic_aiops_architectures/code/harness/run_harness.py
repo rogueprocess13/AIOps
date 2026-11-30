@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -219,6 +219,22 @@ def _check_clickhouse_reachable() -> bool:
         import urllib.request
 
         url = f"{CLICKHOUSE_HTTP.rstrip('/')}/?query=SELECT%201"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
+def _siloed_endpoints() -> dict[str, str]:
+    from code.tools import siloed_backend as sb
+
+    return {"Loki": f"{sb.LOKI_HTTP}/ready", "Tempo": f"{sb.TEMPO_HTTP}/ready", "Thanos": f"{sb.THANOS_HTTP}/-/ready"}
+
+
+def _http_ok(url: str) -> bool:
+    try:
+        import urllib.request
+
         with urllib.request.urlopen(url, timeout=5) as resp:
             return 200 <= resp.status < 300
     except Exception:
@@ -503,6 +519,9 @@ class HarnessRun:
     fault_injection_mode: str = "kubernetes"
     role_scores: list[dict[str, Any]] | None = None
     context_c: str = "0"
+    # Issue #45: clickhouse (consolidated) or siloed (Loki + Tempo + Thanos). Set by --storage.
+    storage_backend: str = field(default_factory=lambda: os.environ.get("STORAGE_BACKEND", "clickhouse"))
+    tool_io: dict[str, float] | None = None
 
 
 K8S_FAULT_TYPES = {
@@ -1033,9 +1052,15 @@ def _log_run_to_mlflow(run: HarnessRun, log_mlflow: bool, mlflow_run=None, skip_
                 pass
 
         # Dataset metadata (telemetry source for this run)
+        siloed = run.storage_backend == "siloed"
         dataset_meta = {
-            "source": "clickhouse",
-            "tables": ["otel.otel_logs", "otel.otel_traces", "otel.otel_metrics_gauge", "otel.otel_metrics_sum"],
+            "source": "loki+tempo+thanos" if siloed else "clickhouse",
+            "storage_backend": run.storage_backend,
+            "tables": (
+                [os.environ.get("LOKI_HTTP", ""), os.environ.get("TEMPO_HTTP", ""), os.environ.get("THANOS_HTTP", "")]
+                if siloed
+                else ["otel.otel_logs", "otel.otel_traces", "otel.otel_metrics_gauge", "otel.otel_metrics_sum"]
+            ),
             "since": run.fault_injection_time,
             "fault_flag": run.fault_flag,
             "fault_variant": run.fault_variant,
@@ -1052,6 +1077,7 @@ def _log_run_to_mlflow(run: HarnessRun, log_mlflow: bool, mlflow_run=None, skip_
                 "approach": run.approach,
                 "scenario": run.scenario,
                 "context_c": run.context_c,
+                "storage_backend": run.storage_backend,
                 "tool_profiles": ",".join(run.tool_profiles or []),
                 "llm_invoked": str(run.llm_invoked).lower(),
                 **{
@@ -1097,8 +1123,17 @@ def _log_run_to_mlflow(run: HarnessRun, log_mlflow: bool, mlflow_run=None, skip_
                     metrics[f"role_{role_id}_remediation_correct"] = (
                         1.0 if rs["remediation_correct"] else 0.0
                     )
+            from code.tools.tool_profiles import summarize_tool_io
+
+            run.tool_io = summarize_tool_io(os.environ.get("TOOL_IO_LOG")) or None
+            if run.tool_io:
+                metrics.update(run.tool_io)
             mlflow.log_metrics(metrics)
             mlflow.set_tag("scenario", run.scenario)
+            mlflow.set_tag("storage_backend", run.storage_backend)
+            tio = os.environ.get("TOOL_IO_LOG")
+            if tio and os.path.exists(tio):
+                mlflow.log_artifact(tio, "artifacts")
             if run.tool_profiles:
                 mlflow.set_tag("tool_profiles", ",".join(run.tool_profiles))
             mlflow.set_tag("context_c", run.context_c)
@@ -1210,6 +1245,10 @@ def run_single_experiment(
 ) -> HarnessRun:
     """Run one fault injection experiment; return HarnessRun."""
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    # Every tool call of this run (agent subprocesses inherit it): result size and time.
+    tool_io_dir = ROOT / "out" / "tool_io"
+    tool_io_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["TOOL_IO_LOG"] = str(tool_io_dir / f"{run_id}_{approach}_{os.environ.get('STORAGE_BACKEND', 'clickhouse')}.jsonl")
     os.environ["HARNESS_FAULT_FLAG"] = fault_flag
     os.environ["HARNESS_FAULT_VARIANT"] = fault_variant
     base_agent_script = classifier_script or AGENTS[0][1]
@@ -1288,7 +1327,11 @@ def run_single_experiment(
     needs_k8s = _needs_kubernetes_for_run(scenario_id, fault_flag, skip_fault_injection)
     if needs_k8s:
         _refresh_kubernetes_session()
-    if not _check_clickhouse_reachable():
+    if os.environ.get("STORAGE_BACKEND") == "siloed":
+        for name, url in _siloed_endpoints().items():
+            if not _http_ok(url):
+                print(f"[harness] WARNING: {name} unreachable at {url}", flush=True)
+    elif not _check_clickhouse_reachable():
         print(
             f"[harness] WARNING: ClickHouse unreachable at {CLICKHOUSE_HTTP} "
             f"(start `oc port-forward -n {CLICKHOUSE_NAMESPACE} svc/clickhouse 38123:8123` or set CLICKHOUSE_HTTP)",
@@ -1656,6 +1699,13 @@ def main() -> int:
         help="Context corpora: 0 or comma-separated 1–4 (e.g. 1,4). C1=source, C2=docs, C3=architecture, C4=dependencies",
     )
     ap.add_argument(
+        "--storage",
+        choices=["clickhouse", "siloed"],
+        default=os.environ.get("STORAGE_BACKEND", "clickhouse"),
+        help="Telemetry backend for the agent tools (issue #45): clickhouse, or siloed = Loki + Tempo + Thanos "
+        "(LOKI_HTTP, TEMPO_HTTP, THANOS_HTTP)",
+    )
+    ap.add_argument(
         "--use-flagd",
         action="store_true",
         help="Inject fault via flagd instead of Kubernetes API (non-default)",
@@ -1672,6 +1722,7 @@ def main() -> int:
     )
     args = ap.parse_args()
     os.environ["CONTEXT_C"] = context_c_label(parse_context_c(args.context_c))
+    os.environ["STORAGE_BACKEND"] = args.storage
 
     if not args.no_mlflow:
         _print_mlflow_tracking_banner(MLFLOW_TRACKING_URI, MLFLOW_INSECURE_TLS)

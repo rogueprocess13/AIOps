@@ -287,16 +287,23 @@ def _error_counts_by_service(
     return counts
 
 
-def build_telemetry_delta(ch_http: str | None, fault_injection_ts: str, minutes: int = 5) -> str:
+def build_telemetry_delta(
+    ch_http: str | None,
+    fault_injection_ts: str,
+    minutes: int = 5,
+    counts_fn: Any = None,
+) -> str:
+    """counts_fn(start, end) -> {service: count}; default: ClickHouse. The siloed backend passes Loki."""
     ch = ch_http or os.environ.get("CLICKHOUSE_HTTP", "http://127.0.0.1:8123")
+    count = counts_fn or (lambda a, b: _error_counts_by_service(ch, a, b))
     try:
         t0 = _parse_iso(fault_injection_ts)
     except ValueError:
         return f"(invalid fault_injection_ts: {fault_injection_ts})"
     pre_start = t0 - timedelta(minutes=minutes)
     post_end = t0 + timedelta(minutes=minutes)
-    pre = _error_counts_by_service(ch, pre_start, t0)
-    post = _error_counts_by_service(ch, t0, post_end)
+    pre = count(pre_start, t0)
+    post = count(t0, post_end)
     all_services = sorted(set(pre) | set(post))
     rows: list[dict[str, Any]] = []
     for svc in all_services:
@@ -325,8 +332,9 @@ def compare_telemetry(
     fault_injection_ts: str,
     minutes: int = 5,
     ch_http: str | None = None,
+    counts_fn: Any = None,
 ) -> str:
-    text = build_telemetry_delta(ch_http, fault_injection_ts, minutes=minutes)
+    text = build_telemetry_delta(ch_http, fault_injection_ts, minutes=minutes, counts_fn=counts_fn)
     return json.dumps({"summary": text}, indent=2)
 
 

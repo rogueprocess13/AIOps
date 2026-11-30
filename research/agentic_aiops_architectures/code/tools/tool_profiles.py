@@ -6,7 +6,9 @@ for multi-agent scenarios) and only receive matching OpenAI tool definitions.
 """
 from __future__ import annotations
 
+import json
 import os
+import time
 from typing import Any
 
 from code.tools.agent_tools import TOOL_DEFINITIONS as _ALL_TOOL_DEFINITIONS
@@ -17,6 +19,15 @@ from code.tools.context_engineering import (
     profile_has_telemetry,
 )
 from code.tools.rag_policy import in_rag_phase, required_rag_tools
+from code.tools import siloed_backend
+
+
+def storage_backend() -> str:
+    """clickhouse (default) or siloed (Loki + Tempo + Thanos), from STORAGE_BACKEND."""
+    v = (os.environ.get("STORAGE_BACKEND") or "clickhouse").strip().lower()
+    if v not in ("clickhouse", "siloed"):
+        raise ValueError(f"Unknown STORAGE_BACKEND: {v}. Known: clickhouse, siloed")
+    return v
 
 # Profile name -> allowed tool names
 TOOL_PROFILES: dict[str, list[str]] = {
@@ -142,6 +153,9 @@ def allowed_tool_names(profile: str | None = None) -> list[str]:
     if name not in TOOL_PROFILES:
         raise ValueError(f"Unknown tool profile: {name}. Known: {list(TOOL_PROFILES)}")
     base = list(TOOL_PROFILES[name])
+    if storage_backend() == "siloed" and "query_clickhouse" in base:
+        i = base.index("query_clickhouse")
+        base[i:i + 1] = siloed_backend.RAW_TOOLS
     for t in context_tool_names():
         if t not in base:
             base.append(t)
@@ -156,7 +170,7 @@ def resolve_tool_definitions(profile: str | None = None) -> list[dict[str, Any]]
     allowed = set(allowed_tool_names(profile))
     return [
         t
-        for t in _ALL_TOOL_DEFINITIONS
+        for t in _ALL_TOOL_DEFINITIONS + siloed_backend.TOOL_DEFINITIONS
         if t.get("function", {}).get("name") in allowed
     ]
 
@@ -164,6 +178,11 @@ def resolve_tool_definitions(profile: str | None = None) -> list[dict[str, Any]]
 def system_prompt_for_profile(profile: str | None = None, base_prompt: str = "") -> str:
     name = profile or active_profile_name()
     hint = PROFILE_PROMPTS.get(name, "")
+    if storage_backend() == "siloed":
+        # Only the store names change; scenario a's hint names neither.
+        hint = hint.replace("query_clickhouse", "query_loki, query_tempo, query_thanos").replace(
+            "ClickHouse", "Loki, Tempo and Thanos"
+        )
     role = (os.environ.get("SCENARIO_ROLE") or "").strip()
     role_line = f"\nYour role in this run: **{role}**.\n" if role else ""
     ctx_c = (os.environ.get("CONTEXT_C") or "0").strip()
@@ -202,4 +221,57 @@ def execute_tool_gated(name: str, arguments: dict[str, Any], ctx: dict[str, Any]
             f"Error: tool '{name}' is not available in profile '{profile}'. "
             f"Allowed: {sorted(allowed)}"
         )
-    return agent_tools.execute_tool(name, arguments, ctx)
+    t0 = time.monotonic()
+    out = siloed_backend.execute(name, arguments, ctx) if storage_backend() == "siloed" else None
+    if out is None:
+        out = agent_tools.execute_tool(name, arguments, ctx)
+    _log_tool_io(name, out, time.monotonic() - t0)
+    return out
+
+
+def _log_tool_io(name: str, result: str, seconds: float) -> None:
+    """One JSON line per tool call (TOOL_IO_LOG): size before the agent truncates it, and time."""
+    path = os.environ.get("TOOL_IO_LOG")
+    if not path:
+        return
+    rec = {
+        "tool": name,
+        "storage_backend": storage_backend(),
+        "result_chars": len(result or ""),
+        "seconds": round(seconds, 4),
+        "error": (result or "").startswith("Error"),
+        "ts": time.time(),
+    }
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+TRUNCATE_CHARS = 14_000  # agents cut tool results to this length (_truncate_tool_result)
+TELEMETRY_TOOLS = {"search_logs", "search_traces", "search_metrics", "compare_telemetry", "query_clickhouse",
+                   *siloed_backend.RAW_TOOLS}
+
+
+def summarize_tool_io(path: str | None) -> dict[str, float]:
+    """Per-run totals from TOOL_IO_LOG, for MLflow. Telemetry tools only, plus all calls."""
+    if not path or not os.path.exists(path):
+        return {}
+    recs = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                recs.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    tel = [r for r in recs if r.get("tool") in TELEMETRY_TOOLS]
+    return {
+        "tool_calls_total": float(len(recs)),
+        "telemetry_calls": float(len(tel)),
+        "telemetry_result_chars_total": float(sum(r["result_chars"] for r in tel)),
+        "telemetry_result_chars_max": float(max((r["result_chars"] for r in tel), default=0)),
+        "telemetry_calls_truncated": float(sum(r["result_chars"] > TRUNCATE_CHARS for r in tel)),
+        "telemetry_seconds_total": round(sum(r["seconds"] for r in tel), 4),
+        "telemetry_errors": float(sum(bool(r.get("error")) for r in tel)),
+    }
