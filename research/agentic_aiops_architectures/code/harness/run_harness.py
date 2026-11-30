@@ -228,7 +228,9 @@ def _check_clickhouse_reachable() -> bool:
 def _siloed_endpoints() -> dict[str, str]:
     from code.tools import siloed_backend as sb
 
-    return {"Loki": f"{sb.LOKI_HTTP}/ready", "Tempo": f"{sb.TEMPO_HTTP}/ready", "Thanos": f"{sb.THANOS_HTTP}/-/ready"}
+    # Query APIs, not /ready: single-binary Loki and Tempo can report 503 on /ready while serving queries.
+    return {"Loki": f"{sb.LOKI_HTTP}/loki/api/v1/labels", "Tempo": f"{sb.TEMPO_HTTP}/api/search/tags",
+            "Thanos": f"{sb.THANOS_HTTP}/-/ready"}
 
 
 def _http_ok(url: str) -> bool:
@@ -310,7 +312,9 @@ def _try_oc_login() -> bool:
 
 
 def _refresh_kubernetes_session() -> bool:
-    """Always oc login before a run that needs K8s, then verify API reachability."""
+    """Use the current kubeconfig when it reaches the API (kind, any cluster); else oc login and verify."""
+    if _check_kubernetes_reachable():
+        return True
     if not _try_oc_login():
         return False
     ok = _check_kubernetes_reachable()

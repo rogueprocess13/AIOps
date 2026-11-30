@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import requests
@@ -121,38 +121,30 @@ def search_metrics_data(
     limit: int = 50,
     ch_http: str | None = None,
 ) -> str:
-    """Search OTEL metrics. otel_metrics_gauge/sum use TimeUnix; otel_metrics may use Timestamp."""
+    """Latest gauge and sum samples, newest first. Same columns and order as the siloed backend's
+    search_metrics: TimeUnix, MetricName, ServiceName, Labels (resource and data point attributes
+    as sorted k=v pairs), Value."""
     url = ch_http or CLICKHOUSE_HTTP
     since_sql = _since_for_clickhouse(since_ts) if since_ts else "1970-01-01 00:00:00"
-    # otel_metrics_gauge/sum have TimeUnix (DateTime64); otel_metrics if exists may use Timestamp
-    tables_and_time_col = [
-        ("otel.otel_metrics_gauge", "TimeUnix"),
-        ("otel.otel_metrics_sum", "TimeUnix"),
-        ("otel.otel_metrics", "Timestamp"),
-    ]
-    for table, time_col in tables_and_time_col:
-        try:
-            if metric_name:
-                sql = f"""
-                SELECT * FROM {table}
-                WHERE {time_col} >= toDateTime64('{since_sql}', 3) AND MetricName = '{metric_name.replace("'", "''")}'
-                ORDER BY {time_col} DESC LIMIT {limit}
-                FORMAT TabSeparatedWithNames
-                """
-            else:
-                sql = f"""
-                SELECT * FROM {table}
-                WHERE {time_col} >= toDateTime64('{since_sql}', 3)
-                ORDER BY {time_col} DESC LIMIT {limit}
-                FORMAT TabSeparatedWithNames
-                """
-            out = query_clickhouse(sql, url)
-            if out.startswith("Error:"):
-                continue
-            return out if out else f"Empty result from {table}"
-        except Exception:
-            continue
-    return "No metrics tables found (tried otel_metrics_gauge, otel_metrics_sum, otel_metrics)."
+    # Thanos holds resource attributes as labels (resource_to_telemetry_conversion), with data
+    # point attributes winning on a clash; mapUpdate gives the same label set here.
+    m = "mapSort(mapUpdate(ResourceAttributes, Attributes))"
+    labels = f"arrayStringConcat(arrayMap((k, v) -> concat(k, '=', v), mapKeys({m}), mapValues({m})), ',')"
+    where = f"TimeUnix >= toDateTime64('{since_sql}', 3)"
+    if metric_name:
+        where += " AND MetricName = '" + metric_name.replace("'", "''") + "'"
+    # Gauges and sums together, as one Thanos query returns both.
+    parts = [f"SELECT TimeUnix, MetricName, ServiceName, {labels} AS Labels, Value FROM otel.otel_metrics_{t} WHERE {where}"
+             for t in ("gauge", "sum")]
+    # The subquery keeps ORDER BY and LIMIT on the union, not on its last SELECT.
+    sql = ("SELECT * FROM (" + " UNION ALL ".join(parts) + ")"
+           + f" ORDER BY TimeUnix DESC, replaceRegexpAll(MetricName, '[^a-zA-Z0-9_:]', '_'), Labels LIMIT {int(limit)} FORMAT TabSeparatedWithNames")
+    out = query_clickhouse(sql, url)
+    if out.startswith("Error:"):
+        return out
+    if len(out.splitlines()) <= 1:
+        return f"Empty result for {metric_name or 'any metric'} since {since_ts}"
+    return out
 
 
 def log_action(
@@ -232,18 +224,41 @@ def get_pod_logs(pod_name: str, namespace: str | None = None, tail_lines: int = 
         return f"Error: {e}"
 
 
-def get_events(namespace: str | None = None) -> str:
-    """Get recent Kubernetes events (warnings, errors)."""
+def _event_time(e: Any) -> datetime | None:
+    t = e.last_timestamp or e.event_time or (e.metadata.creation_timestamp if e.metadata else None)
+    if t is None:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def get_events(namespace: str | None = None, since_ts: str | None = None) -> str:
+    """Get recent Kubernetes events (warnings, errors).
+
+    With since_ts (the fault injection time), events last seen before it are left out: in a
+    matrix they belong to earlier runs (their faults and fixes), not to the fault under study.
+    """
     ns = namespace or K8S_NAMESPACE
+    cutoff = None
+    if since_ts:
+        try:
+            cutoff = datetime.fromisoformat(since_ts.replace("Z", "+00:00"))
+            if cutoff.tzinfo is None:
+                cutoff = cutoff.replace(tzinfo=timezone.utc)
+        except ValueError:
+            cutoff = None
     try:
         k = _get_k8s_client()
         v1 = k.CoreV1Api()
         events = v1.list_namespaced_event(ns, _request_timeout=15)
+        floor = datetime.min.replace(tzinfo=timezone.utc)
+        items = [e for e in events.items if cutoff is None or (_event_time(e) or floor) >= cutoff]
         rows = []
-        for e in sorted(events.items, key=lambda x: x.last_timestamp or x.event_time or datetime.min, reverse=True)[:30]:
-            ts = (e.last_timestamp or e.event_time or "").isoformat() if hasattr(e.last_timestamp or e.event_time or "", "isoformat") else str(e.last_timestamp or e.event_time or "")
-            rows.append(f"{ts}\t{e.type}\t{e.reason}\t{e.involved_object.name}\t{e.message}")
-        return "\n".join(rows) if rows else "No events."
+        for e in sorted(items, key=lambda x: _event_time(x) or floor, reverse=True)[:30]:
+            t = _event_time(e)
+            rows.append(f"{t.isoformat() if t else ''}\t{e.type}\t{e.reason}\t{e.involved_object.name}\t{e.message}")
+        if not rows:
+            return f"No events since {since_ts}." if cutoff else "No events."
+        return "\n".join(rows)
     except Exception as e:
         return f"Error: {e}"
 
@@ -704,7 +719,7 @@ def execute_tool(name: str, arguments: dict[str, Any], ctx: dict[str, Any]) -> s
             arguments.get("tail_lines", 50),
         )
     if name == "get_events":
-        return get_events(arguments.get("namespace"))
+        return get_events(arguments.get("namespace"), ctx.get("fault_injection_ts") or since_ts)
     if name == "restart_deployment":
         return _run_write_tool(
             ctx,

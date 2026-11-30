@@ -134,24 +134,41 @@ def _prom_name(name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_:]", "_", name)
 
 
+# Labels the stores add, not OTel attributes: job/instance (from service.name and
+# service.instance.id), otel_scope_* (scope, a separate column in ClickHouse) and the
+# Thanos receive external labels. Dropped so Labels holds the same set as ClickHouse.
+STORE_LABELS = {"job", "instance", "otel_scope_name", "otel_scope_version", "replica", "tenant_id"}
+
+
 def search_metrics(metric_name: str | None = None, since_ts: str | None = None, limit: int = 50) -> str:
     """Latest metric samples, newest first. Tab-separated with a header, as the ClickHouse tool."""
     end = datetime.now(timezone.utc)
     window = max(60, int((end - _dt(since_ts)).total_seconds())) if since_ts else 300
-    sel = '{__name__="%s"}' % _prom_name(metric_name) if metric_name else '{__name__=~".+"}'
+    # target_info is the exporter's copy of the resource attributes, not a metric in ClickHouse.
+    sel = '{__name__="%s"}' % _prom_name(metric_name) if metric_name else '{__name__=~".+", __name__!="target_info"}'
     try:
         d = _get(f"{THANOS_HTTP}/api/v1/query", query=f"{sel}[{window}s]", time=end.timestamp())
+        # Histograms become <name>_bucket/_sum/_count series here, but sit in their own table in
+        # ClickHouse, which this tool does not read: leave them out on both sides.
+        hist = set()
+        if not metric_name:
+            h = _get(f"{THANOS_HTTP}/api/v1/query", query=f'count by (__name__) (last_over_time({{__name__=~".+_bucket"}}[{window}s]))',
+                     time=end.timestamp())
+            hist = {r["metric"]["__name__"][: -len("_bucket")] for r in h["data"]["result"]}
     except Exception as e:
         return _err(e)
+    hist_names = {b + sfx for b in hist for sfx in ("_bucket", "_sum", "_count")}
     rows = []
     for s in d["data"]["result"]:
-        m = dict(s["metric"]); name = m.pop("__name__", "")
+        if s["metric"].get("__name__") in hist_names:
+            continue
+        m = {k: v for k, v in s["metric"].items() if k not in STORE_LABELS}; name = m.pop("__name__", "")
         labels = ",".join(f"{k}={v}" for k, v in sorted(m.items()))
         for ts, v in s.get("values") or [s.get("value")]:
             rows.append((float(ts), name, m.get("service_name", ""), labels, v))
     if not rows:
         return f"Empty result for {metric_name or 'any metric'} since {since_ts}"
-    rows.sort(key=lambda r: -r[0])
+    rows.sort(key=lambda r: (-r[0], r[1], r[3]))  # same order as ClickHouse: time desc, name, labels
     out = ["TimeUnix\tMetricName\tServiceName\tLabels\tValue"]
     out += [f"{_fmt_ns(int(t * 1e9))}\t{n}\t{svc}\t{lab}\t{v}" for t, n, svc, lab, v in rows[: int(limit)]]
     return "\n".join(out)
@@ -174,6 +191,10 @@ def error_counts_by_service(start: datetime, end: datetime) -> dict[str, int]:
 # --- raw query tools (one per store, in place of query_clickhouse) ----------
 
 def _range(start: str | None, end: str | None, default_since: str | None) -> tuple[str | None, str | None]:
+    """Start defaults to the fault injection time, else one hour ago: Tempo reads a missing start
+    as 0 and rejects the range (over 24h) when only the end is sent."""
+    if not (start or default_since):
+        start = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     return start or default_since, end
 
 
