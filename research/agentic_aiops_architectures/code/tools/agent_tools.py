@@ -50,7 +50,7 @@ def search_logs(
     # Escape single quotes for SQL string literal
     q_esc = query.replace("'", "''")
     sql = f"""
-    SELECT formatDateTime(Timestamp, '%Y-%m-%d %H:%M:%S') as ts, ServiceName, Body
+    SELECT formatDateTime(Timestamp, '%Y-%m-%d %H:%i:%S') as ts, ServiceName, Body
     FROM otel.otel_logs
     WHERE Timestamp >= '{since_sql}' AND positionCaseInsensitive(Body, '{q_esc}') > 0
     ORDER BY Timestamp DESC
@@ -91,7 +91,7 @@ def search_traces(
         conditions.append(f"Duration > {ns}")
     where = " AND ".join(conditions)
     sql = f"""
-    SELECT formatDateTime(Timestamp, '%Y-%m-%d %H:%M:%S') as ts, ServiceName, Duration/1000000 as duration_ms
+    SELECT formatDateTime(Timestamp, '%Y-%m-%d %H:%i:%S') as ts, ServiceName, Duration/1000000 as duration_ms
     FROM otel.otel_traces
     WHERE {where}
     ORDER BY Timestamp DESC
