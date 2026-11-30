@@ -6,7 +6,7 @@
 # Logs: journalctl --user -u aiops45-eval -f   and   agentic_aiops_architectures/out/<run_tag>/matrix.log
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-UNIT=aiops45-eval
+UNIT="${UNIT:-aiops45-eval}"   # a second job needs its own UNIT name
 
 case "${1:-}" in
   status) systemctl --user list-timers "$UNIT*" --all; systemctl --user status "$UNIT" --no-pager || true; exit 0 ;;
@@ -23,7 +23,9 @@ systemd-run --user --unit="$UNIT" "${when[@]}" \
   --property=KillMode=mixed --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
   --setenv=KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
   ${RUN_TAG:+--setenv=RUN_TAG="$RUN_TAG"} ${REPEATS:+--setenv=REPEATS="$REPEATS"} \
-  systemd-inhibit --what=sleep:idle:handle-lid-switch:handle-suspend-key --who="aiops45-eval" \
+  ${AGENTS:+--setenv=AGENTS="$AGENTS"} ${FAULTS:+--setenv=FAULTS="$FAULTS"} \
+  ${DEADLINE:+--setenv=DEADLINE="$DEADLINE"} ${FREE_MEMORY:+--setenv=FREE_MEMORY="$FREE_MEMORY"} \
+  systemd-inhibit --what=sleep:idle:handle-lid-switch:handle-suspend-key --who="$UNIT" \
     --why="#45 overnight agent evaluation" --mode=block \
   "$HERE/run_matrix.sh"
 echo "scheduled: $UNIT ($1). Check with: $0 status"

@@ -33,12 +33,15 @@ if [ "$DRY_RUN" = 1 ]; then
   REPEATS="${REPEATS:-1}"; AGENTS="${AGENTS:-standin}"
   RUN_TAG="${RUN_TAG:-dryrun_$(date +%Y%m%d_%H%M)}"
 else
-  REPEATS="${REPEATS:-5}"; AGENTS="${AGENTS:-prelude_glm-53-flash rhdp_qwen38-27b anthropic_opus-55}"
+  # Opus (anthropic_opus-55) runs as its own job: AGENTS=anthropic_opus-55 (see README).
+  REPEATS="${REPEATS:-5}"; AGENTS="${AGENTS:-prelude_glm-53-flash rhdp_qwen38-27b}"
   RUN_TAG="${RUN_TAG:-eval45_$(date +%Y%m%d)}"
 fi
 OUT="$AGENTIC/out/$RUN_TAG"; mkdir -p "$OUT"
 LOG="$OUT/matrix.log"
 MAX_CONSECUTIVE_FAILURES="${MAX_CONSECUTIVE_FAILURES:-4}"
+# DEADLINE (any `date -d` time, e.g. 23:50): start no run after it, e.g. when an API key expires.
+DEADLINE_EPOCH=""; [ -n "${DEADLINE:-}" ] && DEADLINE_EPOCH=$(date -d "$DEADLINE" +%s)
 log() { echo "[eval45 $(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 
 start_mlflow() {
@@ -107,6 +110,10 @@ run_one() {  # agent fault storage rep
   log "FAILED rc=$rc (see harness_${agent}_${fault}_${storage}_r${rep}.log)"; return 1
 }
 
+# One matrix at a time: two jobs would inject faults into the same cart deployment.
+exec 9>"$AGENTIC/out/.matrix.lock"
+if ! flock -n 9; then log "another matrix is running, waiting for it to finish"; flock 9; fi
+[ "${FREE_MEMORY:-0}" = 1 ] && "$HERE/free_memory.sh" 2>&1 | tee -a "$LOG"
 preflight
 total=0; failed=0; streak=0
 for rep in $(seq 1 "$REPEATS"); do
@@ -114,6 +121,9 @@ for rep in $(seq 1 "$REPEATS"); do
   for fault in $FAULTS; do
     for agent in $AGENTS; do
       for storage in $order; do
+        if [ -n "$DEADLINE_EPOCH" ] && [ "$(date +%s)" -ge "$DEADLINE_EPOCH" ]; then
+          log "DEADLINE $DEADLINE reached: no further runs started"; break 4
+        fi
         total=$((total + 1))
         if run_one "$agent" "$fault" "$storage" "$rep"; then streak=0
         else

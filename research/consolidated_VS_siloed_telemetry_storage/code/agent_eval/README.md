@@ -47,6 +47,13 @@ REPEATS=1 FAULTS=scale_zero RUN_TAG=pilot ./run_matrix.sh   # 4 real runs, < $1:
 journalctl --user -u aiops45-eval -f
 ```
 
+The default matrix is GLM and Qwen (60 runs). Opus runs as a separate job, for example before an
+API key expires: `UNIT=aiops45-opus AGENTS=anthropic_opus-55 RUN_TAG=eval45_opus DEADLINE=23:50
+FREE_MEMORY=1 ./schedule.sh "<time>"`. `DEADLINE` stops new runs from starting after that time;
+`FREE_MEMORY=1` runs `free_memory.sh` first (stops idle user programs such as language servers,
+dev servers and MCP servers; `--list` shows them). A lock lets only one matrix run at a time; a
+second job waits.
+
 Results: `agentic_aiops_architectures/out/<run_tag>/*.json`, one per run, plus `matrix.log`, a
 harness log per run, tool I/O logs in `out/tool_io/`, and MLflow on http://localhost:5050.
 
