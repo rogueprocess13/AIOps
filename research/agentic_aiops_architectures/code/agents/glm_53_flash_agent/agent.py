@@ -78,6 +78,9 @@ GLM_MODEL = (
     or "glm-53-flash"
 )
 MAX_TOOL_ITERATIONS = int(os.environ.get("MAX_TOOL_ITERATIONS", "20"))
+# OpenRouter: pin one provider, no fallback, so every run of this model uses the same serving (#45).
+GLM_PROVIDER = os.environ.get("GLM_PROVIDER", "").strip()
+GLM_EXTRA_BODY = {"provider": {"order": [GLM_PROVIDER], "allow_fallbacks": False}} if GLM_PROVIDER else None
 
 
 @dataclass
@@ -257,6 +260,7 @@ def run_agentic_loop(
             stream = client.chat.completions.create(
                 model=GLM_MODEL,
                 messages=messages,
+                extra_body=GLM_EXTRA_BODY,
                 tools=round_tools if round_tools else None,
                 tool_choice=tool_choice if round_tools else "auto",
                 temperature=0.2,

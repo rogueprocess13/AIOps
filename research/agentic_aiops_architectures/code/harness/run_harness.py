@@ -476,6 +476,7 @@ AGENTS = [
     ("litemaas_qwen3.8-27b", ROOT / "code" / "agents" / "qwen36_27b_agent" / "agent.py"),
     ("rhdp_granite-3-2-8b-instruct", ROOT / "code" / "agents" / "granite_agent" / "agent.py"),
     ("prelude_glm-53-flash", ROOT / "code" / "agents" / "glm_53_flash_agent" / "agent.py"),
+    ("anthropic_opus-55", ROOT / "code" / "agents" / "opus_55_agent" / "agent.py"),
 ]
 
 

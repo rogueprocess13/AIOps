@@ -65,6 +65,9 @@ QWEN38_API_BASE = os.environ.get("QWEN38_API_BASE", "")
 QWEN38_API_KEY = os.environ.get("QWEN38_API_KEY", "")
 QWEN38_MODEL = os.environ.get("QWEN38_MODEL", "qwen38-27b")
 MAX_TOOL_ITERATIONS = int(os.environ.get("MAX_TOOL_ITERATIONS", "20"))
+# OpenRouter: pin one provider, no fallback, so every run of this model uses the same serving (#45).
+QWEN38_PROVIDER = os.environ.get("QWEN38_PROVIDER", "").strip()
+QWEN38_EXTRA_BODY = {"provider": {"order": [QWEN38_PROVIDER], "allow_fallbacks": False}} if QWEN38_PROVIDER else None
 
 
 @dataclass
@@ -244,6 +247,7 @@ def run_agentic_loop(
             stream = client.chat.completions.create(
                 model=QWEN38_MODEL,
                 messages=messages,
+                extra_body=QWEN38_EXTRA_BODY,
                 tools=round_tools if round_tools else None,
                 tool_choice=tool_choice if round_tools else "auto",
                 temperature=0.2,

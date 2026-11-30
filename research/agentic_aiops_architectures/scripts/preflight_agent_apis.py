@@ -112,6 +112,29 @@ def probe_chat(ep: AgentEndpoint, *, timeout: float) -> tuple[bool, str]:
     return True, f"OK model={model} content={str(content).strip()[:40]!r}"
 
 
+ANTHROPIC_APPROACH = "anthropic_opus-55"
+
+
+def probe_anthropic(*, timeout: float) -> tuple[bool, str]:
+    """Anthropic Messages API (not OpenAI-compatible): one short request with the SDK."""
+    try:
+        import anthropic
+    except ImportError:
+        return False, "anthropic package not installed in this venv"
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return False, "ANTHROPIC_API_KEY not set"
+    model = os.environ.get("OPUS_MODEL", "claude-opus-5-5")
+    try:
+        r = anthropic.Anthropic(timeout=timeout, max_retries=2).messages.create(
+            model=model, max_tokens=256, output_config={"effort": "low"},
+            messages=[{"role": "user", "content": "Reply with the single word: ok"}],
+        )
+    except anthropic.APIError as e:
+        return False, f"{type(e).__name__}: {str(e)[:200]}"
+    text = "".join(b.text for b in r.content if b.type == "text").strip()
+    return True, f"{model} stop={r.stop_reason} reply={text[:40]!r}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -130,7 +153,7 @@ def main() -> int:
     wanted = {a.strip() for a in args.agents.split(",") if a.strip()}
     endpoints = [e for e in DEFAULT_AGENTS if not wanted or e.approach in wanted]
     if wanted:
-        known = {e.approach for e in DEFAULT_AGENTS}
+        known = {e.approach for e in DEFAULT_AGENTS} | {ANTHROPIC_APPROACH}
         unknown = wanted - known
         if unknown:
             print(f"[preflight] unknown approaches: {sorted(unknown)}", file=sys.stderr)
@@ -138,6 +161,11 @@ def main() -> int:
 
     print(f"[preflight] probing {len(endpoints)} agent API(s) (chat/completions)…")
     failures: list[str] = []
+    if ANTHROPIC_APPROACH in wanted:
+        ok, msg = probe_anthropic(timeout=args.timeout)
+        print(f"[preflight] {'PASS' if ok else 'FAIL'} {ANTHROPIC_APPROACH}: {msg}")
+        if not ok:
+            failures.append(f"{ANTHROPIC_APPROACH}: {msg}")
     for ep in endpoints:
         ok, msg = probe_chat(ep, timeout=args.timeout)
         status = "PASS" if ok else "FAIL"
