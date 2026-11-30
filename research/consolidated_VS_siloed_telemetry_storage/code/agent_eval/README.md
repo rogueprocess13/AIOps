@@ -1,0 +1,78 @@
+# Agent evaluation on one machine (#45, part 3)
+
+Runs the agentic AIOps harness (`../../../agentic_aiops_architectures`) against both storage
+designs on a local kind cluster: same demo, same faults, same models, only the telemetry
+tools differ (`--storage clickhouse` or `--storage siloed`).
+
+## Pieces
+
+| File | What it does |
+|---|---|
+| `setup.sh up\|down\|status` | kind cluster `aiops45` + OTel demo 0.42.8 (namespace `otel-demo`), and the tuned storage stack of the benchmark on the kind network |
+| `demo-values.yaml` | Shop only: no Jaeger, Prometheus, Grafana, OpenSearch, chatbot or AI agent services. The demo collector sends everything to the stack's fan-out collector. `ad` and `fraud-detection` get 512Mi (OOMKilled at 300Mi) |
+| `docker-compose.agent.yml` | Overlay on `../storage_benchmark`: kind network, no CPU pinning, Loki and Tempo 3 GiB, ClickHouse without password (local only) |
+| `collector.yaml` | The tuned collector of the benchmark, without the ClickHouse password |
+| `run_matrix.sh` | Agents × faults × repeats × backend. Resumable, storage order alternates per repeat, health gate before each run, stops after 4 failures in a row |
+| `standin_agent.py` | Scripted agent for the dry run: real tools, no LLM |
+| `schedule.sh` | systemd user timer, with sleep, idle, lid switch and suspend key blocked for the whole run |
+
+## Matrix
+
+3 models × 3 faults on `cart` (`scale_zero`, `kill_pod`, `config_corruption`) × 5 repeats × 2
+backends = 90 runs. Scenario `a`, context C0, detection timeout 720 s, fault duration 90 s, 20 tool
+rounds. The oracle judge is off unless `JUDGE_MODEL`, `JUDGE_API_BASE` and `JUDGE_API_KEY` are set.
+
+| Agent | Model | API |
+|---|---|---|
+| `prelude_glm-53-flash` | GLM 5.3 Flash | OpenRouter, provider Z.AI pinned |
+| `rhdp_qwen38-27b` | Qwen3.8 27B | OpenRouter, provider DeepInfra pinned |
+| `anthropic_opus-55` | Claude Opus 5.5 | Anthropic API (`ANTHROPIC_API_KEY`), effort `high`, prompt caching; cost per run in `signals.llm_cost` |
+
+Measured cost per run: GLM and Qwen together about $0.01 (pilot, 4 runs, $0.042); Opus
+$0.13 to $0.29 (4 test runs, $0.77, mostly cache writes). Full matrix: about $6 to $8.
+
+`get_events` returns only events since the fault injection time. Without that, the agent saw the
+previous run's fault and fix in the event list (seen in an Opus test run). Known, not fixed:
+`compare_telemetry` compares with the 5 minutes before the fault, which can include the end of the
+previous run. That applies to both backends in the same way (ABBA order).
+
+## Steps
+
+```bash
+./setup.sh up                                  # ~10 min the first time (image pulls)
+DRY_RUN=1 ./run_matrix.sh                      # 6 runs, no LLM, ~12 min
+echo 'OPENROUTER_API_KEY=...' >> ../../../agentic_aiops_architectures/config/.env
+REPEATS=1 FAULTS=scale_zero RUN_TAG=pilot ./run_matrix.sh   # 4 real runs, < $1: check cost and behaviour
+./schedule.sh "2026-11-30 22:00"               # or: ./schedule.sh now
+journalctl --user -u aiops45-eval -f
+```
+
+Results: `agentic_aiops_architectures/out/<run_tag>/*.json`, one per run, plus `matrix.log`, a
+harness log per run, tool I/O logs in `out/tool_io/`, and MLflow on http://localhost:5050.
+
+## Dry run 2026-11-30
+
+6/6 runs passed (stand-in agent): detection, fault-appropriate fix, verified recovery and correct
+root cause for every fault on both backends. Fixed on the way:
+
+- The harness forced `oc login` before each run; it now uses the kubeconfig when the API answers.
+- ClickHouse `search_metrics` returned only the header for metrics outside the gauge table (all
+  sums, e.g. `postgresql.blocks_read`); it now reads gauges and sums together. This had hidden counters from
+  the ClickHouse agent.
+- Siloed `query_tempo` without a start time sent only an end, which Tempo reads as a range from 0
+  and rejects; the start now defaults to one hour ago. Real agents pass the fault time, so this only
+  hit the stand-in.
+- Loki and Tempo `/ready` stay 503 on these single-binary configs while queries work; the checks
+  use the query APIs.
+
+Known: `search_traces` differed by 7 of 118 rows, all at the start of the window (likely Tempo
+applying the start time per trace and ClickHouse per span; not verified).
+
+`search_metrics` now gives the same output on both backends: the columns `TimeUnix, MetricName,
+ServiceName, Labels, Value`, gauges and sums only, newest first with the same tie order. Labels
+are resource plus data point attributes, as Thanos stores them. ClickHouse used to return
+`SELECT *` (23 columns) and only one table. Siloed drops the labels the stores add (`job`,
+`instance`, `otel_scope_*`, `replica`, `tenant_id`), `target_info` and histogram series.
+Checked on live data: same rows, values and size (for example 61,515 chars for 50 rows on both).
+Naming stays native to each store (`k8s.pod.phase` against `k8s_pod_phase`). Rows can differ in
+the newest second while one store is still ingesting.

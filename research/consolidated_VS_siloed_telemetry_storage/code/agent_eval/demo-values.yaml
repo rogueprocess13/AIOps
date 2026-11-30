@@ -1,0 +1,39 @@
+# OpenTelemetry demo for the #45 agent evaluation: the shop only, no backends.
+# The demo's collector sends all telemetry to the fan-out collector of the storage
+# stack (tsb45-collector on the kind network), which writes it to ClickHouse and to
+# Loki + Tempo + Thanos.
+components:
+  chatbot: {enabled: false}
+  agent: {enabled: false}
+  mcp: {enabled: false}
+  telemetry-docs: {enabled: false}
+  opamp-server: {enabled: false}
+  firepit: {enabled: false}
+  # The Java services run out of memory at the chart's 300Mi on this node (OOMKilled loops).
+  ad: {resources: {limits: {memory: 512Mi}}}
+  fraud-detection: {resources: {limits: {memory: 512Mi}}}
+
+jaeger: {enabled: false}
+prometheus: {enabled: false}
+grafana: {enabled: false}
+opensearch: {enabled: false}
+
+opentelemetry-collector:
+  config:
+    # Unused default exporters and the opamp extension stay defined (the chart cannot
+    # remove them) but are in no pipeline, so the collector does not start them.
+    exporters:
+      otlp_http/storage:
+        endpoint: http://tsb45-collector:4318
+        sending_queue: {batch: {}}
+    service:
+      extensions: [health_check]
+      pipelines:
+        traces:
+          exporters: [otlp_http/storage, span_metrics]
+        metrics:
+          exporters: [otlp_http/storage]
+        logs:
+          exporters: [otlp_http/storage]
+        profiles:  # the chart needs the pipeline; nothing sends profiles here
+          exporters: [debug]

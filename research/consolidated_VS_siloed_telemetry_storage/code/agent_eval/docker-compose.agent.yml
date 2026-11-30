@@ -1,0 +1,30 @@
+# Overlay for the agent evaluation: the tuned storage stack of the benchmark, live.
+# Use with docker-compose.yml and docker-compose.tuned.yml (see setup.sh).
+# Changes against the benchmark:
+#   - joins the kind network, so the demo's collector in the cluster can reach the
+#     fan-out collector by the alias tsb45-collector;
+#   - no CPU pinning: both designs ingest at the same time and the agent queries one;
+#   - Tempo and Loki get 3 GiB instead of 1.5 GiB, because they now hold a full night
+#     of live telemetry (Tempo reached its 1.5 GiB limit in the benchmark);
+#   - ClickHouse has no password (bound to 127.0.0.1 and the kind network only), because
+#     the harness health checks use urllib, which ignores credentials in the URL.
+name: tsb45agent
+services:
+  clickhouse:
+    cpuset: !reset null
+    restart: unless-stopped
+    environment: {CLICKHOUSE_PASSWORD: "", CLICKHOUSE_SKIP_USER_SETUP: "1", CLICKHOUSE_DB: otel}
+  loki: {cpuset: !reset null, mem_limit: 3g, restart: unless-stopped}
+  tempo: {cpuset: !reset null, mem_limit: 3g, restart: unless-stopped}
+  thanos-receive: {cpuset: !reset null, restart: unless-stopped}
+  thanos-query: {cpuset: !reset null, restart: unless-stopped}
+  collector:
+    restart: unless-stopped
+    volumes: !override ["../agent_eval/collector.yaml:/etc/otel/config.yaml:ro"]
+    networks:
+      default:
+        aliases: [tsb45-collector]
+networks:
+  default:
+    name: kind
+    external: true
