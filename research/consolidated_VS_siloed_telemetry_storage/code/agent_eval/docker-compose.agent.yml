@@ -1,5 +1,5 @@
-# Overlay for the agent evaluation: the tuned storage stack of the benchmark, live.
-# Use with docker-compose.yml and docker-compose.tuned.yml (see setup.sh).
+# Overlay for the agent evaluation: the storage stack of the benchmark, live.
+# Use with docker-compose.yml, plus docker-compose.tuned.yml for PROFILE=tuned (see setup.sh).
 # Changes against the benchmark:
 #   - joins the kind network, so the demo's collector in the cluster can reach the
 #     fan-out collector by the alias tsb45-collector;
@@ -20,7 +20,7 @@ services:
   thanos-query: {cpuset: !reset null, restart: unless-stopped}
   collector:
     restart: unless-stopped
-    volumes: !override ["../agent_eval/collector.yaml:/etc/otel/config.yaml:ro"]
+    volumes: !override ["${AGENT_COLLECTOR:-../agent_eval/collector.yaml}:/etc/otel/config.yaml:ro"]
     networks:
       default:
         aliases: [tsb45-collector]

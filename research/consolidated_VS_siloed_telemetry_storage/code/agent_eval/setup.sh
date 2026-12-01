@@ -1,21 +1,38 @@
 #!/usr/bin/env bash
 # Bring up the #45 agent evaluation environment on one machine:
 #   kind cluster "aiops45" + OpenTelemetry demo (namespace otel-demo)
-#   tuned storage stack of the benchmark (ClickHouse, Loki, Tempo, Thanos) on the kind network
-# Usage: ./setup.sh [up|down|status]
+#   storage stack of the benchmark (ClickHouse, Loki, Tempo, Thanos) on the kind network
+# Usage: [PROFILE=tuned|default] ./setup.sh [up|down|status|profile]
+#   PROFILE (siloed side only, as in the benchmark): tuned (default) = log severity as a Loki
+#   stream label; default = stock Loki and collector. `profile` switches a running stack.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BENCH=$(cd "$HERE/../storage_benchmark" && pwd)
 CLUSTER=aiops45
 DEMO_CHART_VERSION=${DEMO_CHART_VERSION:-0.42.8}
+PROFILE=${PROFILE:-tuned}
 
 compose() {
-  # Tuned profile of the benchmark (severity label for Loki), plus the agent overlay
-  # (which also swaps in agent_eval/collector.yaml: the tuned collector without a ClickHouse password).
-  LOKI_SEVERITY_LABEL=1 \
-    docker compose --project-directory "$BENCH" \
-      -f "$BENCH/docker-compose.yml" -f "$BENCH/docker-compose.tuned.yml" \
-      -f "$HERE/docker-compose.agent.yml" "$@"
+  # Benchmark profile plus the agent overlay, which swaps in the agent collector (no ClickHouse
+  # password): collector.yaml (tuned: severity label for Loki) or collector.default.yaml.
+  case "$PROFILE" in
+    tuned) AGENT_COLLECTOR=../agent_eval/collector.yaml \
+             docker compose --project-directory "$BENCH" \
+               -f "$BENCH/docker-compose.yml" -f "$BENCH/docker-compose.tuned.yml" \
+               -f "$HERE/docker-compose.agent.yml" "$@" ;;
+    default) AGENT_COLLECTOR=../agent_eval/collector.default.yaml \
+               docker compose --project-directory "$BENCH" \
+                 -f "$BENCH/docker-compose.yml" -f "$HERE/docker-compose.agent.yml" "$@" ;;
+    *) echo "unknown PROFILE $PROFILE (tuned|default)" >&2; return 2 ;;
+  esac
+}
+
+profile() {
+  # Switch the siloed side of a running stack to $PROFILE. Loki keeps its data inside the
+  # container, so recreating it starts empty: no streams from the other profile remain.
+  # ClickHouse, Tempo and Thanos keep running with their data.
+  compose up -d --force-recreate --no-deps loki collector
+  echo "profile $PROFILE: wait about 10 minutes for fresh logs before a run"
 }
 
 up() {
@@ -35,6 +52,7 @@ down() {
 
 status() {
   kubectl --context "kind-$CLUSTER" -n otel-demo get deploy
+  echo "--- profile $PROFILE (Loki labels: $(curl -s http://127.0.0.1:33100/loki/api/v1/labels | grep -o '"severity"' || echo 'no severity'))"
   compose ps --format '{{.Service}} {{.Status}}'
   echo "--- rows in ClickHouse (last 5 min)"
   for t in otel_traces otel_logs; do
@@ -47,5 +65,6 @@ case "${1:-up}" in
   up) up ;;
   down) down ;;
   status) status ;;
-  *) echo "usage: $0 [up|down|status]" >&2; exit 2 ;;
+  profile) profile ;;
+  *) echo "usage: [PROFILE=tuned|default] $0 [up|down|status|profile]" >&2; exit 2 ;;
 esac

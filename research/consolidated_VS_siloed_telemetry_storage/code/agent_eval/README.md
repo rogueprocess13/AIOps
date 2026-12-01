@@ -8,10 +8,10 @@ tools differ (`--storage clickhouse` or `--storage siloed`).
 
 | File | What it does |
 |---|---|
-| `setup.sh up\|down\|status` | kind cluster `aiops45` + OTel demo 0.42.8 (namespace `otel-demo`), and the tuned storage stack of the benchmark on the kind network |
+| `setup.sh up\|down\|status\|profile` | kind cluster `aiops45` + OTel demo 0.42.8 (namespace `otel-demo`), and the storage stack of the benchmark on the kind network. `PROFILE=tuned` (default: log severity as a Loki stream label) or `PROFILE=default`; `profile` switches a running stack (Loki starts empty) |
 | `demo-values.yaml` | Shop only: no Jaeger, Prometheus, Grafana, OpenSearch, chatbot or AI agent services. The demo collector sends everything to the stack's fan-out collector. `ad` and `fraud-detection` get 512Mi (OOMKilled at 300Mi) |
 | `docker-compose.agent.yml` | Overlay on `../storage_benchmark`: kind network, no CPU pinning, Loki and Tempo 3 GiB, ClickHouse without password (local only) |
-| `collector.yaml` | The tuned collector of the benchmark, without the ClickHouse password |
+| `collector.yaml`, `collector.default.yaml` | The tuned and the default collector of the benchmark, without the ClickHouse password |
 | `run_matrix.sh` | Agents × faults × repeats × backend. Resumable, storage order alternates per repeat, health gate before each run, stops after 4 failures in a row |
 | `standin_agent.py` | Scripted agent for the dry run: real tools, no LLM |
 | `schedule.sh` | systemd user timer, with sleep, idle, lid switch and suspend key blocked for the whole run |
@@ -54,6 +54,9 @@ FREE_MEMORY=1 ./schedule.sh "<time>"`. `DEADLINE` stops new runs from starting a
 dev servers and MCP servers; `--list` shows them). A lock lets only one matrix run at a time; a
 second job waits.
 
+`STORAGES=siloed` runs only one backend. `matrix.log` records the siloed profile, read from the live
+Loki (`severity` label present = tuned).
+
 Results: `agentic_aiops_architectures/out/<run_tag>/*.json`, one per run, plus `matrix.log`, a
 harness log per run, tool I/O logs in `out/tool_io/`, and MLflow on http://localhost:5050.
 
@@ -83,3 +86,15 @@ are resource plus data point attributes, as Thanos stores them. ClickHouse used 
 Checked on live data: same rows, values and size (for example 61,515 chars for 50 rows on both).
 Naming stays native to each store (`k8s.pod.phase` against `k8s_pod_phase`). Rows can differ in
 the newest second while one store is still ingesting.
+
+## Runs
+
+| Run tag | Date | Siloed profile | Agents | Runs ok |
+|---|---|---|---|---|
+| `eval45_opus_20261130` | 2026-11-30 | tuned | Opus 5.5 | 30/30 |
+| `eval45_20261201` | 2026-12-01 | tuned | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
+| `eval45_default_20261202` | 2026-12-02, scheduled | default | GLM 5.3 Flash, Qwen3.8 27B | – |
+
+The tuned profile barely matters to the agent: no tool uses the `severity` stream label.
+`search_logs` matches text in all streams, and `query_loki` documents the filter
+`| severity_text="ERROR"`, which reads every line.

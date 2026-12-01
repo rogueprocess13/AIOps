@@ -25,6 +25,7 @@ systemd-run --user --unit="$UNIT" "${when[@]}" \
   ${RUN_TAG:+--setenv=RUN_TAG="$RUN_TAG"} ${REPEATS:+--setenv=REPEATS="$REPEATS"} \
   ${AGENTS:+--setenv=AGENTS="$AGENTS"} ${FAULTS:+--setenv=FAULTS="$FAULTS"} \
   ${DEADLINE:+--setenv=DEADLINE="$DEADLINE"} ${FREE_MEMORY:+--setenv=FREE_MEMORY="$FREE_MEMORY"} \
+  ${STORAGES:+--setenv=STORAGES="$STORAGES"} \
   systemd-inhibit --what=sleep:idle:handle-lid-switch:handle-suspend-key --who="$UNIT" \
     --why="#45 overnight agent evaluation" --mode=block \
   "$HERE/run_matrix.sh"

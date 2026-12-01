@@ -29,6 +29,8 @@ export QWEN38_PROVIDER="${QWEN38_PROVIDER:-deepinfra}" QWEN38_API_KEY="${QWEN38_
 
 DRY_RUN="${DRY_RUN:-0}"
 FAULTS="${FAULTS:-scale_zero kill_pod config_corruption}"
+# STORAGES=siloed runs only the siloed design, e.g. to compare siloed profiles (setup.sh PROFILE).
+STORAGES="${STORAGES:-clickhouse siloed}"
 if [ "$DRY_RUN" = 1 ]; then
   REPEATS="${REPEATS:-1}"; AGENTS="${AGENTS:-standin}"
   RUN_TAG="${RUN_TAG:-dryrun_$(date +%Y%m%d_%H%M)}"
@@ -69,7 +71,9 @@ stack_ok() {
 }
 
 preflight() {
-  log "run_tag=$RUN_TAG dry_run=$DRY_RUN agents=[$AGENTS] faults=[$FAULTS] repeats=$REPEATS"
+  # Siloed profile, from the live Loki: tuned has the severity stream label, default does not.
+  local prof=default; curl -sf "$LOKI_HTTP/loki/api/v1/labels" | grep -q '"severity"' && prof=tuned
+  log "run_tag=$RUN_TAG dry_run=$DRY_RUN agents=[$AGENTS] faults=[$FAULTS] repeats=$REPEATS storages=[$STORAGES] siloed_profile=$prof"
   stack_ok || { log "ABORT: stack not healthy (run setup.sh status)"; exit 1; }
   start_mlflow || exit 1
   if [ "$DRY_RUN" != 1 ]; then
@@ -117,7 +121,8 @@ if ! flock -n 9; then log "another matrix is running, waiting for it to finish";
 preflight
 total=0; failed=0; streak=0
 for rep in $(seq 1 "$REPEATS"); do
-  if [ $((rep % 2)) -eq 1 ]; then order="clickhouse siloed"; else order="siloed clickhouse"; fi
+  # ABBA: reverse the storage order on even repeats.
+  order=$STORAGES; [ $((rep % 2)) -eq 0 ] && order=$(echo $STORAGES | tr ' ' '\n' | tac | tr '\n' ' ')
   for fault in $FAULTS; do
     for agent in $AGENTS; do
       for storage in $order; do
