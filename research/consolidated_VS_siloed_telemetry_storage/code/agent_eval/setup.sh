@@ -2,7 +2,8 @@
 # Bring up the #45 agent evaluation environment on one machine:
 #   kind cluster "aiops45" + OpenTelemetry demo (namespace otel-demo)
 #   storage stack of the benchmark (ClickHouse, Loki, Tempo, Thanos) on the kind network
-# Usage: [PROFILE=tuned|default] ./setup.sh [up|down|status|profile]
+# Usage: [PROFILE=tuned|default] ./setup.sh [up|down|stop|start|status|profile]
+#   stop/start keep all data (cluster, stores, Loki profile); down deletes them.
 #   PROFILE (siloed side only, as in the benchmark): tuned (default) = log severity as a Loki
 #   stream label; default = stock Loki and collector. `profile` switches a running stack.
 set -euo pipefail
@@ -50,6 +51,20 @@ down() {
   compose down -v || true
 }
 
+stop() {
+  pkill -f '[m]lflow server .*--port 5050' || true  # run_matrix.sh starts it again
+  compose stop
+  docker stop "$CLUSTER-control-plane"
+}
+
+start() {
+  docker start "$CLUSTER-control-plane"
+  for _ in $(seq 60); do kubectl --context "kind-$CLUSTER" get --raw /readyz >/dev/null 2>&1 && break; sleep 5; done
+  compose start
+  kubectl --context "kind-$CLUSTER" -n otel-demo wait --for=condition=Available deploy --all --timeout 15m
+  status
+}
+
 status() {
   kubectl --context "kind-$CLUSTER" -n otel-demo get deploy
   echo "--- profile $PROFILE (Loki labels: $(curl -s http://127.0.0.1:33100/loki/api/v1/labels | grep -o '"severity"' || echo 'no severity'))"
@@ -65,6 +80,8 @@ case "${1:-up}" in
   up) up ;;
   down) down ;;
   status) status ;;
+  stop) stop ;;
+  start) start ;;
   profile) profile ;;
-  *) echo "usage: [PROFILE=tuned|default] $0 [up|down|status|profile]" >&2; exit 2 ;;
+  *) echo "usage: [PROFILE=tuned|default] $0 [up|down|stop|start|status|profile]" >&2; exit 2 ;;
 esac
