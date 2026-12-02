@@ -93,8 +93,14 @@ the newest second while one store is still ingesting.
 |---|---|---|---|---|
 | `eval45_opus_20261130` | 2026-11-30 | tuned | Opus 5.5 | 30/30 |
 | `eval45_20261201` | 2026-12-01 | tuned | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
-| `eval45_default_20261202` | 2026-12-02, scheduled | default | GLM 5.3 Flash, Qwen3.8 27B | – |
+| `eval45_default_20261202` | 2026-12-02 | default | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
 
 The tuned profile barely matters to the agent: no tool uses the `severity` stream label.
 `search_logs` matches text in all streams, and `query_loki` documents the filter
 `| severity_text="ERROR"`, which reads every line.
+
+Default against tuned (siloed, GLM and Qwen): no measurable difference. Accuracy was the same
+(GLM 11 and 11 of 15, Qwen 13 and 14), and the time differences were no larger than the change on
+ClickHouse between the two nights, where nothing changed. Telemetry queries took under 1 s per run
+on both profiles. Siloed returned 3 to 5 times more text than ClickHouse on both. Posted on
+lfedgeai/AIOps#45.
