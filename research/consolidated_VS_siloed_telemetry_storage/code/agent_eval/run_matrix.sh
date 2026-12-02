@@ -31,6 +31,8 @@ DRY_RUN="${DRY_RUN:-0}"
 FAULTS="${FAULTS:-scale_zero kill_pod config_corruption}"
 # STORAGES=siloed runs only the siloed design, e.g. to compare siloed profiles (setup.sh PROFILE).
 STORAGES="${STORAGES:-clickhouse siloed}"
+# SILOED_TOOLS=compact: query_loki/tempo/thanos answer in compact rows and name the severity label.
+export SILOED_TOOLS="${SILOED_TOOLS:-raw}"
 if [ "$DRY_RUN" = 1 ]; then
   REPEATS="${REPEATS:-1}"; AGENTS="${AGENTS:-standin}"
   RUN_TAG="${RUN_TAG:-dryrun_$(date +%Y%m%d_%H%M)}"
@@ -51,7 +53,7 @@ start_mlflow() {
   log "starting MLflow on :5050"
   nohup "$PY" -m mlflow server --backend-store-uri "sqlite:///$AGENTIC/mlflow_local.db" \
     --default-artifact-root "$AGENTIC/mlartifacts" --serve-artifacts \
-    --host 127.0.0.1 --port 5050 --workers 1 >>"$OUT/mlflow.log" 2>&1 &
+    --host 127.0.0.1 --port 5050 --workers 1 >>"$OUT/mlflow.log" 2>&1 9>&- &  # 9>&-: must not keep the lock
   for _ in $(seq 1 45); do curl -sf http://localhost:5050/ >/dev/null 2>&1 && return 0; sleep 2; done
   log "ERROR: MLflow did not start"; return 1
 }
@@ -73,7 +75,7 @@ stack_ok() {
 preflight() {
   # Siloed profile, from the live Loki: tuned has the severity stream label, default does not.
   local prof=default; curl -sf "$LOKI_HTTP/loki/api/v1/labels" | grep -q '"severity"' && prof=tuned
-  log "run_tag=$RUN_TAG dry_run=$DRY_RUN agents=[$AGENTS] faults=[$FAULTS] repeats=$REPEATS storages=[$STORAGES] siloed_profile=$prof"
+  log "run_tag=$RUN_TAG dry_run=$DRY_RUN agents=[$AGENTS] faults=[$FAULTS] repeats=$REPEATS storages=[$STORAGES] siloed_profile=$prof siloed_tools=$SILOED_TOOLS"
   stack_ok || { log "ABORT: stack not healthy (run setup.sh status)"; exit 1; }
   start_mlflow || exit 1
   if [ "$DRY_RUN" != 1 ]; then

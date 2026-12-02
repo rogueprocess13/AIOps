@@ -54,6 +54,13 @@ FREE_MEMORY=1 ./schedule.sh "<time>"`. `DEADLINE` stops new runs from starting a
 dev servers and MCP servers; `--list` shows them). A lock lets only one matrix run at a time; a
 second job waits.
 
+`SILOED_TOOLS=compact` makes `query_loki`, `query_tempo` and `query_thanos` answer like
+`query_clickhouse`: tab-separated rows (one per log line, span or series) without the store's
+bookkeeping, at most 50 series and about 30 points per series. Loki metric queries get a step to match. With the
+tuned profile, the `query_loki` description names the `severity` stream label and its values.
+The default (`raw`) returns the stores' JSON, as in the first runs. On live data, compact output
+was 6 to 19 times smaller for log lines, trace searches and single traces.
+
 `STORAGES=siloed` runs only one backend. `matrix.log` records the siloed profile, read from the live
 Loki (`severity` label present = tuned).
 
