@@ -170,7 +170,7 @@ def resolve_tool_definitions(profile: str | None = None) -> list[dict[str, Any]]
     allowed = set(allowed_tool_names(profile))
     return [
         t
-        for t in _ALL_TOOL_DEFINITIONS + siloed_backend.TOOL_DEFINITIONS
+        for t in _ALL_TOOL_DEFINITIONS + siloed_backend.tool_definitions()
         if t.get("function", {}).get("name") in allowed
     ]
 
