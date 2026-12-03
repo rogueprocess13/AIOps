@@ -101,6 +101,7 @@ the newest second while one store is still ingesting.
 | `eval45_opus_20261130` | 2026-11-30 | tuned | Opus 5.5 | 30/30 |
 | `eval45_20261201` | 2026-12-01 | tuned | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
 | `eval45_default_20261202` | 2026-12-02 | default | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
+| `eval45_compact_20261203` | 2026-12-03 | tuned, `SILOED_TOOLS=compact` | GLM 5.3 Flash, Qwen3.8 27B | 60/60 |
 
 The tuned profile barely matters to the agent: no tool uses the `severity` stream label.
 `search_logs` matches text in all streams, and `query_loki` documents the filter
@@ -111,3 +112,13 @@ Default against tuned (siloed, GLM and Qwen): no measurable difference. Accuracy
 ClickHouse between the two nights, where nothing changed. Telemetry queries took under 1 s per run
 on both profiles. Siloed returned 3 to 5 times more text than ClickHouse on both. Posted on
 lfedgeai/AIOps#45.
+
+Compact siloed tools against raw (tuned profile, GLM and Qwen): siloed text per run fell from
+137.0k to 34.7k chars (GLM) and from 118.8k to 22.2k (Qwen), below ClickHouse in the same run
+(40.4k and 35.6k). Results cut short for length fell from 41 to 10 (GLM) and 25 to 5 (Qwen).
+Accuracy and time did not change by more than ClickHouse changed between the two nights (GLM 11
+and 11 of 15, Qwen 13 and 14). So the size gap came from the tool format, not from the storage.
+Not verified: whether the agents used the `severity` label, because tool arguments are not
+logged. The first start at 00:00 had five demo pods crash-looping (astronomy-db stuck shutting
+down); the pods and the database were restarted, the partial results deleted, and the run
+started again at 00:09. Posted on lfedgeai/AIOps#45.
